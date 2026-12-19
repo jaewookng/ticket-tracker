@@ -215,6 +215,31 @@ pub fn start_call_recording(app: AppHandle, state: State<'_, AppState>) -> Cmd<(
     state.voice.start(&app, Mode::Call, &settings)
 }
 
+/// Records the greeting from Settings. `settings` is the form as it stands,
+/// so a microphone picked there is used before it's saved.
+#[tauri::command]
+pub fn start_phrase_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> Cmd<()> {
+    state.voice.start(&app, Mode::Phrase, &settings)
+}
+
+/// Ends the greeting recording. With `keep`, returns the words heard, turned
+/// into text on this computer; without it, throws the audio away.
+#[tauri::command]
+pub async fn stop_phrase_recording(
+    app: AppHandle,
+    settings: Settings,
+    keep: bool,
+) -> Cmd<Option<String>> {
+    blocking(app, move |state| {
+        state.voice.finish_phrase(&state.data_dir, &settings, keep)
+    })
+    .await
+}
+
 /// Stop keeps the recording and transcribes it; Discard throws it away.
 #[tauri::command]
 pub fn stop_recording(app: AppHandle, state: State<'_, AppState>, keep: bool) {

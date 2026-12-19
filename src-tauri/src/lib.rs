@@ -322,6 +322,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_board,
+            commands::start_phrase_recording,
+            commands::stop_phrase_recording,
             updater::check_for_update,
             updater::install_update,
             commands::get_ticket,

@@ -4681,7 +4681,7 @@
     "agency_approved_recording": false,
     "callback_min": 30,
     "followup_min": 30,
-    "greeting_phrase": "Thank you for calling Home Instead, this is Jay speaking",
+    "greeting_phrase": "Thank you for calling, how can I help you?",
     "greeting_recording_enabled": false,
     "mic_device": "",
     "notifications_enabled": true,

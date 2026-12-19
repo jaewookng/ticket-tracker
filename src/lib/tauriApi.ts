@@ -34,6 +34,8 @@ export const tauriApi: Api = {
   testWellsky: (path, query) => invoke("test_wellsky", { path, query }),
   testOllama: (settings) => invoke("test_ollama", { settings }),
   hideWindow: () => invoke("hide_window"),
+  startPhraseRecording: (settings) => invoke("start_phrase_recording", { settings }),
+  stopPhraseRecording: (settings, keep) => invoke("stop_phrase_recording", { settings, keep }),
   checkForUpdate: () => invoke("check_for_update"),
   installUpdate: () => invoke("install_update"),
   on: (event, handler) => listen(event, (e) => handler(e.payload as never)),

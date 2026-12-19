@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { Api } from "../lib/api";
   import { errorText } from "../lib/api";
+  import { defaultTarget, findClient, hasOpenTicket, knownClients, titleFor } from "../lib/clients";
   import { fromLocalInput, KIND_LABEL, OUTCOME_LABEL, toLocalInput } from "../lib/format";
-  import type { BoardCard, EventKind, EventSource, MemoDraft, Outcome } from "../lib/types";
+  import type { BoardCard, EventKind, EventSource, MemoDraft, Outcome, Person } from "../lib/types";
   import Icon from "./Icon.svelte";
 
   let {
@@ -24,9 +25,29 @@
   // The card is a fresh form for each draft (the parent remounts it).
   // svelte-ignore state_referenced_locally
   const d = $state.snapshot(draft) as MemoDraft;
-  let target = $state<string>(d.ticket_matches[0] ? String(d.ticket_matches[0].ticket_id) : "new");
+  // svelte-ignore state_referenced_locally
+  let target = $state<string>(defaultTarget(d, cards));
   let otherId = $state("");
-  let newTitle = $state(d.client_name ? `${d.client_name}: ` : "");
+  let client = $state(d.client_name ?? "");
+  let newTitle = $state(titleFor(d.client_name ?? ""));
+  // The title follows the client's name until you edit the title yourself.
+  let autoTitle = titleFor(d.client_name ?? "");
+  let people = $state<Person[]>([]);
+  $effect(() => {
+    api.listPeople().then((p) => (people = p)).catch(() => (people = []));
+  });
+  const clients = $derived(knownClients(people, cards));
+  const knownClient = $derived(findClient(client, clients));
+  const clientIsNew = $derived(client.trim() !== "" && !knownClient);
+  // svelte-ignore state_referenced_locally
+  const memoClientHasTicket = !!d.client_name && hasOpenTicket(d.client_name, cards);
+
+  function onClientInput() {
+    if (newTitle === autoTitle) {
+      autoTitle = titleFor(client);
+      newTitle = autoTitle;
+    }
+  }
   let kind = $state<EventKind>(d.kind ?? "note");
   let outcome = $state<Outcome | "">(d.outcome ?? "");
   let who = $state(d.contact_name ?? "");
@@ -51,11 +72,12 @@
       if (target === "new") {
         const t = newTitle.trim();
         if (!t) throw new Error("Give the new ticket a title.");
+        const name = client.trim();
         const created = await api.createTicket({
           title: t,
           ticket_type: "other",
-          client_ref: null,
-          client_name: d.client_name,
+          client_ref: knownClient?.person_ref ?? (name === d.client_name ? d.client_ref : null),
+          client_name: name || null,
           shift_ref: null,
           shift_start: null,
           priority: 0,
@@ -150,8 +172,29 @@
       <label class="option" class:picked={target === "new"}>
         <input type="radio" name="target" value="new" bind:group={target} />
         <span class="opt-text">
-          <strong>New ticket</strong>
-          {#if target === "new"}<input type="text" bind:value={newTitle} placeholder="Title" />{/if}
+          <strong>
+            {d.client_name && !memoClientHasTicket ? `New ticket for ${d.client_name}` : "New ticket"}
+          </strong>
+          {#if d.client_name && !memoClientHasTicket && target !== "new"}
+            <small>{d.client_name} has no open ticket</small>
+          {/if}
+          {#if target === "new"}
+            <span class="client-row">
+              <input
+                type="text"
+                list="known-clients"
+                bind:value={client}
+                oninput={onClientInput}
+                placeholder="Client's name"
+                aria-label="Client"
+              />
+              {#if clientIsNew}<span class="tag">New client</span>{/if}
+            </span>
+            <datalist id="known-clients">
+              {#each clients as p (p.name)}<option value={p.name}></option>{/each}
+            </datalist>
+            <input type="text" bind:value={newTitle} placeholder="Title" aria-label="Title" />
+          {/if}
         </span>
       </label>
     </fieldset>
@@ -284,6 +327,23 @@
   .opt-text small {
     color: var(--ink-3);
     font-size: 12.5px;
+  }
+  .client-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .client-row input {
+    flex: 1;
+  }
+  .tag {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--teal-soft);
+    color: var(--teal);
+    font-size: 12px;
+    font-weight: 500;
   }
   .keys {
     font-size: 12px;

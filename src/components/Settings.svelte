@@ -90,6 +90,44 @@
     return p.total ? `${Math.round((p.downloaded / p.total) * 100)}%` : `${Math.round(p.downloaded / 1024)} KB`;
   }
 
+  // Saying the greeting instead of typing it. The words are turned into
+  // text on this computer with whisper.cpp and the audio is deleted.
+  let phraseRecording = $state(false);
+  let phraseBusy = $state(false);
+  let phraseMsg = $state("");
+
+  async function togglePhrase() {
+    if (!s || phraseBusy) return;
+    phraseMsg = "";
+    phraseBusy = true;
+    try {
+      if (!phraseRecording) {
+        await api.startPhraseRecording($state.snapshot(s));
+        phraseRecording = true;
+      } else {
+        phraseRecording = false;
+        phraseMsg = "Turning it into text…";
+        const heard = await api.stopPhraseRecording($state.snapshot(s), true);
+        if (heard) {
+          s.greeting_phrase = heard;
+          phraseMsg = "Filled in. Edit it if a word is off, then Save.";
+        } else {
+          phraseMsg = "";
+        }
+      }
+    } catch (e) {
+      phraseRecording = false;
+      phraseMsg = errorText(e);
+    } finally {
+      phraseBusy = false;
+    }
+  }
+
+  function close() {
+    if (phraseRecording && s) api.stopPhraseRecording($state.snapshot(s), false).catch(() => {});
+    onclose();
+  }
+
   async function test(key: string, action: () => Promise<string>) {
     testMsg[key] = "Checking…";
     try {
@@ -100,13 +138,13 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && onclose()} />
+<svelte:window onkeydown={(e) => e.key === "Escape" && close()} />
 
 <div class="scrim"></div>
 <div class="modal settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
   <header>
     <h2 id="settings-title">Settings</h2>
-    <button class="btn ghost icon" onclick={onclose} aria-label="Close"><Icon name="x" /></button>
+    <button class="btn ghost icon" onclick={close} aria-label="Close"><Icon name="x" /></button>
   </header>
   <div class="layout">
     <nav>
@@ -192,10 +230,20 @@
             <input type="checkbox" bind:checked={s.greeting_recording_enabled} />
             <span>Start recording when I say my greeting</span>
           </label>
-          <label class="field">
-            <span>Greeting</span>
-            <input type="text" bind:value={s.greeting_phrase} />
-          </label>
+          <div class="field">
+            <label class="label" for="greeting-phrase">Greeting</label>
+            <div class="testrow">
+              <input id="greeting-phrase" class="grow" type="text" bind:value={s.greeting_phrase} />
+              <button class="btn small" class:recording={phraseRecording} onclick={togglePhrase} disabled={phraseBusy}>
+                <Icon name={phraseRecording ? "stop" : "mic"} size={14} />
+                {phraseRecording ? "Stop" : "Say it"}
+              </button>
+            </div>
+            <small>
+              {phraseMsg ||
+                "Type it, or press Say it, say your greeting the way you answer the phone, and press Stop."}
+            </small>
+          </div>
           <label class="field">
             <span>Greeting listener command</span>
             <input type="text" bind:value={s.wake_command} placeholder="Program that prints WAKE when it hears the greeting" />
@@ -311,7 +359,7 @@
   </div>
   <footer>
     <span class="spacer"></span>
-    <button class="btn ghost" onclick={onclose}>Cancel</button>
+    <button class="btn ghost" onclick={close}>Cancel</button>
     <button class="btn primary" onclick={save} disabled={!s || saving}>Save</button>
   </footer>
 </div>
@@ -409,6 +457,17 @@
     display: flex;
     align-items: center;
     gap: 10px;
+  }
+  .grow {
+    flex: 1;
+  }
+  .label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .recording {
+    color: var(--red);
   }
   .facts {
     margin: 0;

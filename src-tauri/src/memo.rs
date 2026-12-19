@@ -22,6 +22,11 @@ pub struct MemoDraft {
     pub contact_ref: Option<String>,
     pub phone: Option<String>,
     pub client_name: Option<String>,
+    /// The client's id in your client list (WellSky), when the name matched one.
+    pub client_ref: Option<String>,
+    /// True when the memo names a client who is on no open ticket and not in
+    /// your client list, so the confirm card offers a new ticket for them.
+    pub client_is_new: bool,
     /// When it happened, if a time was said.
     pub at: Option<DateTime<Utc>>,
     pub follow_up_at: Option<DateTime<Utc>>,
@@ -240,6 +245,7 @@ pub fn parse_with_keywords<Tz: TimeZone>(
     }
     if let Some((p, _)) = found.iter().find(|(p, _)| p.role == Role::Client) {
         draft.client_name = Some(p.name.clone());
+        draft.client_ref = p.person_ref.clone();
         if draft.contact_name.is_none()
             && matches!(draft.kind, Some(EventKind::CallIn | EventKind::TextIn))
         {
@@ -255,6 +261,14 @@ pub fn parse_with_keywords<Tz: TimeZone>(
         });
         if let Some(cap) = WHO_RE.captures(text) {
             draft.contact_name = Some(cap[1].to_owned());
+        }
+    }
+
+    // A client the app doesn't know yet: "for Ruth Alder", "Mrs. Alder's shift".
+    if draft.client_name.is_none() {
+        if let Some(name) = unknown_client(text, draft.contact_name.as_deref()) {
+            draft.client_name = Some(name);
+            draft.client_is_new = true;
         }
     }
 
@@ -291,6 +305,80 @@ pub fn parse_with_keywords<Tz: TimeZone>(
 
     draft.note = Some(text.to_owned()).filter(|t| !t.is_empty());
     draft
+}
+
+/// Words that look like names in a memo but never are.
+const NOT_NAMES: &[&str] = &[
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "today",
+    "tomorrow",
+    "tonight",
+    "morning",
+    "afternoon",
+    "evening",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "christmas",
+    "the",
+    "her",
+    "his",
+    "their",
+    "next",
+    "this",
+    "that",
+    "am",
+    "pm",
+    "i",
+];
+
+/// Picks out a client's name from how memos usually mention one, for a
+/// client who is on no open ticket and not in the client list.
+pub fn unknown_client(text: &str, contact: Option<&str>) -> Option<String> {
+    static FOR_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"\b(?:for|[Cc]lient|[Nn]ew client)\s+((?:Mrs?\.?|Ms\.?|Miss|Mr\.?)\s+)?([A-Z][a-z'\-]+(?:\s+[A-Z][a-z'\-]+)?)")
+            .expect("valid regex")
+    });
+    static OWNER_RE: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(r"\b((?:Mrs?\.?|Ms\.?|Miss|Mr\.?)\s+)?([A-Z][a-z'\-]+(?:\s+[A-Z][a-z'\-]+)?)'s\s+(?:[A-Za-z]+\s+)?(?:shift|shifts|visit|visits|care|schedule|case|hours|house|home|daughter|son|family|wife|husband)\b")
+            .expect("valid regex")
+    });
+    let contact = contact.map(crate::rules::normalize_name);
+    for re in [&*OWNER_RE, &*FOR_RE] {
+        for cap in re.captures_iter(text) {
+            let words: Vec<&str> = cap[2]
+                .split_whitespace()
+                .take_while(|w| !NOT_NAMES.contains(&w.to_lowercase().as_str()))
+                .collect();
+            if words.is_empty() {
+                continue;
+            }
+            let name = match cap.get(1) {
+                Some(title) => format!("{} {}", title.as_str().trim(), words.join(" ")),
+                None => words.join(" "),
+            };
+            if contact.as_deref() == Some(crate::rules::normalize_name(&name).as_str()) {
+                continue;
+            }
+            return Some(name);
+        }
+    }
+    None
 }
 
 fn capitalize(s: &str) -> String {
@@ -433,5 +521,51 @@ mod tests {
             &[],
         );
         assert_eq!(d.contact_name.as_deref(), Some("Priya"));
+    }
+
+    #[test]
+    fn names_a_new_client_who_has_no_ticket() {
+        let d = parse_with_keywords(
+            "Called Dana Pruitt about Mrs. Okafor's Friday shift, she can do it",
+            &central_now(),
+            &people(),
+        );
+        assert_eq!(d.contact_name.as_deref(), Some("Dana Pruitt"));
+        assert_eq!(d.client_name.as_deref(), Some("Mrs. Okafor"));
+        assert!(d.client_is_new);
+        assert_eq!(d.client_ref, None);
+
+        let d = parse_with_keywords(
+            "Incoming call, need coverage for Henry Vasquez on Saturday",
+            &central_now(),
+            &[],
+        );
+        assert_eq!(d.client_name.as_deref(), Some("Henry Vasquez"));
+        assert!(d.client_is_new);
+    }
+
+    #[test]
+    fn a_known_client_is_not_new() {
+        let d = parse_with_keywords(
+            "Called Omar about Ruth Alder's shift",
+            &central_now(),
+            &people(),
+        );
+        assert_eq!(d.client_name.as_deref(), Some("Ruth Alder"));
+        assert_eq!(d.client_ref.as_deref(), Some("ref-Ruth Alder"));
+        assert!(!d.client_is_new);
+    }
+
+    #[test]
+    fn days_and_the_caller_are_not_clients() {
+        assert_eq!(
+            unknown_client("Need someone for Thursday morning", None),
+            None
+        );
+        assert_eq!(unknown_client("Called Dana for Dana", Some("Dana")), None);
+        assert_eq!(
+            unknown_client("left voicemail, try again later", None),
+            None
+        );
     }
 }

@@ -61,6 +61,10 @@ export interface Api {
   testWellsky(path: string, query: string): Promise<number>;
   testOllama(settings: Settings): Promise<MemoDraft>;
   hideWindow(): Promise<void>;
+  /** Starts recording the greeting from Settings, with the microphone picked on the form. */
+  startPhraseRecording(settings: Settings): Promise<void>;
+  /** Ends the greeting recording; with keep, returns the words heard, turned into text on this computer. */
+  stopPhraseRecording(settings: Settings, keep: boolean): Promise<string | null>;
   /** Asks the update address whether a newer version is out. */
   checkForUpdate(): Promise<UpdateInfo>;
   /** Downloads and installs the update found by the last check, then restarts the app. */

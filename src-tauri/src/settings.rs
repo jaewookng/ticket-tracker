@@ -3,6 +3,16 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+/// The greeting a new install starts with. Change it in Settings, by typing
+/// or by saying it.
+pub const DEFAULT_GREETING: &str = "Thank you for calling, how can I help you?";
+
+/// Greetings earlier versions used as their default. A computer still on one
+/// of these never chose it, so it moves to today's default; any greeting
+/// someone typed or said themselves is kept.
+const OLD_DEFAULT_GREETINGS: &[&str] =
+    &["Thank you for calling Home Instead, this is Jay speaking"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -72,7 +82,7 @@ impl Default for Settings {
             type_shortcut: "Ctrl+Alt+Shift+Space".into(),
             agency_approved_recording: false,
             greeting_recording_enabled: false,
-            greeting_phrase: "Thank you for calling Home Instead, this is Jay speaking".into(),
+            greeting_phrase: DEFAULT_GREETING.into(),
             wake_command: String::new(),
             silence_stop_secs: 45,
             mic_device: String::new(),
@@ -84,6 +94,54 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Reads settings saved by this or any earlier or later version.
+    ///
+    /// Every saved value is kept. A key that is missing gets today's default,
+    /// and a value that no longer fits its field falls back to the default
+    /// for that one field only, so one bad value never resets the rest.
+    /// A changed default (say a new Ollama model) never replaces a saved value.
+    pub fn from_saved(raw: &str) -> Settings {
+        let Ok(serde_json::Value::Object(saved)) = serde_json::from_str(raw) else {
+            log::warn!("Saved settings aren't readable; using defaults without overwriting them.");
+            return Settings::default();
+        };
+        let mut merged = match serde_json::to_value(Settings::default()) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => return Settings::default(),
+        };
+        for (key, value) in saved {
+            if !merged.contains_key(&key) {
+                continue; // From another version; kept in the database by save_settings.
+            }
+            let mut trial = merged.clone();
+            trial.insert(key.clone(), value.clone());
+            if serde_json::from_value::<Settings>(serde_json::Value::Object(trial)).is_ok() {
+                merged.insert(key, value);
+            } else {
+                log::warn!("Saved setting '{key}' doesn't fit this version; using its default.");
+            }
+        }
+        let mut settings: Settings =
+            serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default();
+        if OLD_DEFAULT_GREETINGS.contains(&settings.greeting_phrase.trim()) {
+            settings.greeting_phrase = DEFAULT_GREETING.into();
+        }
+        settings
+    }
+
+    /// The JSON to store: these settings laid over what was saved before, so
+    /// keys that only another version knows about are kept.
+    pub fn to_saved(&self, previous: Option<&str>) -> serde_json::Result<String> {
+        let mut out = match previous.and_then(|p| serde_json::from_str(p).ok()) {
+            Some(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        if let serde_json::Value::Object(now) = serde_json::to_value(self)? {
+            out.extend(now);
+        }
+        serde_json::to_string(&serde_json::Value::Object(out))
+    }
+
     /// Checks the settings before they are saved. Returns a message the user
     /// can act on.
     pub fn validate(&self) -> Result<(), String> {
@@ -186,6 +244,72 @@ mod tests {
             ..Settings::default()
         };
         assert!(s.validate().is_ok());
+    }
+
+    /// What a computer set up on 0.1.1 saved, before the default model changed.
+    const SAVED_ON_0_1_1: &str = r#"{
+        "followup_min": 20, "ollama_enabled": true, "ollama_model": "llama3.2:3b",
+        "ollama_url": "http://localhost:11500", "whisper_cli_path": "C:\\whisper\\whisper-cli.exe",
+        "whisper_model_path": "C:\\whisper\\ggml-base.en.bin", "mic_device": "Headset",
+        "ptt_shortcut": "Ctrl+Alt+M", "notifications_enabled": false
+    }"#;
+
+    #[test]
+    fn saved_settings_win_over_changed_defaults() {
+        let s = Settings::from_saved(SAVED_ON_0_1_1);
+        assert_eq!(Settings::default().ollama_model, "qwen3:4b");
+        assert_eq!(s.ollama_model, "llama3.2:3b");
+        assert!(s.ollama_enabled);
+        assert_eq!(s.ollama_url, "http://localhost:11500");
+        assert_eq!(s.whisper_cli_path, r"C:\whisper\whisper-cli.exe");
+        assert_eq!(s.whisper_model_path, r"C:\whisper\ggml-base.en.bin");
+        assert_eq!(s.mic_device, "Headset");
+        assert_eq!(s.ptt_shortcut, "Ctrl+Alt+M");
+        assert!(!s.notifications_enabled);
+        assert_eq!(s.followup_min, 20);
+        // Keys it never saved get today's defaults.
+        assert_eq!(s.transcript_retention_days, 30);
+    }
+
+    #[test]
+    fn the_old_default_greeting_moves_to_the_new_one() {
+        let old = Settings::from_saved(
+            r#"{"greeting_phrase": "Thank you for calling Home Instead, this is Jay speaking"}"#,
+        );
+        assert_eq!(old.greeting_phrase, DEFAULT_GREETING);
+        assert!(!DEFAULT_GREETING.contains("Home Instead"));
+        let own = Settings::from_saved(r#"{"greeting_phrase": "Good morning, scheduling"}"#);
+        assert_eq!(own.greeting_phrase, "Good morning, scheduling");
+    }
+
+    #[test]
+    fn one_bad_value_keeps_the_others() {
+        let s = Settings::from_saved(
+            r#"{"followup_min": "twenty", "ollama_enabled": true, "ollama_model": "llama3.2:3b"}"#,
+        );
+        assert_eq!(s.followup_min, Settings::default().followup_min);
+        assert!(s.ollama_enabled);
+        assert_eq!(s.ollama_model, "llama3.2:3b");
+    }
+
+    #[test]
+    fn unreadable_settings_fall_back_to_defaults() {
+        assert_eq!(Settings::from_saved("not json"), Settings::default());
+        assert_eq!(Settings::from_saved("[1, 2]"), Settings::default());
+    }
+
+    #[test]
+    fn saving_keeps_keys_from_other_versions() {
+        let s = Settings::from_saved(r#"{"ollama_enabled": true, "added_in_0_2": "keep me"}"#);
+        let raw = s
+            .to_saved(Some(
+                r#"{"ollama_enabled": true, "added_in_0_2": "keep me"}"#,
+            ))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(v["added_in_0_2"], "keep me");
+        assert_eq!(v["ollama_enabled"], true);
+        assert_eq!(Settings::from_saved(&raw), s);
     }
 
     #[test]

@@ -26,6 +26,9 @@ pub enum Mode {
     Memo,
     /// Call recording started by the greeting or the Record call button.
     Call,
+    /// Saying the greeting in Settings, so it can be filled in by voice.
+    /// Its text goes back to the Settings screen, never to a ticket.
+    Phrase,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,10 +77,12 @@ impl Voice {
             Some(child) => matches!(child.try_wait(), Ok(None)),
             None => false,
         };
+        // Saying the greeting in Settings isn't shown as a memo or a call.
+        let shown = inner.active.as_ref().filter(|a| a.mode != Mode::Phrase);
         VoiceStatus {
-            active: inner.active.is_some(),
-            mode: inner.active.as_ref().map(|a| a.mode),
-            started_at: inner.active.as_ref().map(|a| a.started_at),
+            active: shown.is_some(),
+            mode: shown.map(|a| a.mode),
+            started_at: shown.map(|a| a.started_at),
             transcribing: inner.transcribing,
             wake_listener_running,
         }
@@ -100,6 +105,11 @@ impl Voice {
         {
             let mut inner = self.lock();
             if inner.active.is_some() {
+                if mode == Mode::Phrase {
+                    return Err(AppError::Invalid(
+                        "A memo or call is recording. Finish it, then try again.".into(),
+                    ));
+                }
                 return Ok(());
             }
             let recording = Recording::start(&settings.mic_device)?;
@@ -112,7 +122,9 @@ impl Voice {
         if mode == Mode::Call {
             show_badge(app);
         }
-        emit_status(app, self.status());
+        if mode != Mode::Phrase {
+            emit_status(app, self.status());
+        }
         self.watch(app.clone(), settings.silence_stop_secs);
         Ok(())
     }
@@ -144,7 +156,18 @@ impl Voice {
     /// Stops recording. With `keep`, the audio is transcribed and a draft is
     /// sent to the confirm card; without it, the audio is thrown away.
     pub fn stop(&self, app: &AppHandle, keep: bool) {
-        let active = self.lock().active.take();
+        let active = {
+            let mut inner = self.lock();
+            // A greeting being said in Settings ends with finish_phrase.
+            if inner
+                .active
+                .as_ref()
+                .is_some_and(|a| a.mode == Mode::Phrase)
+            {
+                return;
+            }
+            inner.active.take()
+        };
         close_badge(app);
         let Some(active) = active else {
             emit_status(app, self.status());
@@ -184,6 +207,55 @@ impl Voice {
                 }
             }
         });
+    }
+
+    /// Ends the greeting recording started from Settings and returns what was
+    /// said, or None when `keep` is false. `settings` is the Settings form as
+    /// it stands, so whisper paths typed there work before they're saved.
+    /// The audio is deleted as soon as it's transcribed.
+    pub fn finish_phrase(
+        &self,
+        data_dir: &std::path::Path,
+        settings: &Settings,
+        keep: bool,
+    ) -> AppResult<Option<String>> {
+        let active = {
+            let mut inner = self.lock();
+            if !inner
+                .active
+                .as_ref()
+                .is_some_and(|a| a.mode == Mode::Phrase)
+            {
+                return Err(AppError::Invalid("Nothing is being recorded.".into()));
+            }
+            inner.active.take()
+        };
+        let Some(active) = active else {
+            return Ok(None);
+        };
+        if !keep {
+            drop(active.recording);
+            return Ok(None);
+        }
+        let samples = active.recording.finish();
+        if samples.len() < (audio::TARGET_RATE as usize * 6) / 10 {
+            return Err(AppError::Invalid(
+                "That was too short to hear. Press Record, say the greeting, then press Stop."
+                    .into(),
+            ));
+        }
+        let wav = temp_wav(data_dir)?;
+        let result = audio::write_wav(&wav, &samples)
+            .and_then(|()| crate::whisper::transcribe(settings, &wav, &[]));
+        let _ = std::fs::remove_file(&wav);
+        drop(samples);
+        let phrase = clean_phrase(&result?);
+        if phrase.is_empty() {
+            return Err(AppError::Invalid(
+                "I couldn't make out any words. Try again a little closer to the mic.".into(),
+            ));
+        }
+        Ok(Some(phrase))
     }
 
     /// Starts or stops the wake-phrase listener to match the settings.
@@ -318,6 +390,14 @@ fn transcribe_samples(
     Ok(draft)
 }
 
+/// Trims a spoken greeting to the words, without a closing full stop.
+pub fn clean_phrase(text: &str) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined
+        .trim_matches(|c: char| c == '.' || c == '"' || c.is_whitespace())
+        .to_owned()
+}
+
 fn temp_wav(data_dir: &std::path::Path) -> AppResult<PathBuf> {
     let dir = data_dir.join("tmp");
     std::fs::create_dir_all(&dir)?;
@@ -386,6 +466,16 @@ fn close_badge(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spoken_greetings_are_tidied() {
+        assert_eq!(
+            clean_phrase("  Thank you for calling,\n how can I help you. "),
+            "Thank you for calling, how can I help you"
+        );
+        assert_eq!(clean_phrase("Hello?"), "Hello?");
+        assert_eq!(clean_phrase(" . "), "");
+    }
 
     #[test]
     fn splits_commands_with_quotes() {

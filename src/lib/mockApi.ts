@@ -230,6 +230,8 @@ export function createMockApi(): Api {
     contact_ref: null,
     phone: null,
     client_name: "Ruth Alder",
+    client_ref: null,
+    client_is_new: false,
     at: new Date(clock() - 3 * 60_000).toISOString(),
     follow_up_at: new Date(clock() + 20 * 60_000).toISOString(),
     note: "Left voicemail about Friday 8 AM",
@@ -488,6 +490,8 @@ export function createMockApi(): Api {
     testWellsky: async () => 0,
     testOllama: async () => sampleDraft("Called Sam at 2:15, left voicemail"),
     hideWindow: async () => {},
+    startPhraseRecording: async () => {},
+    stopPhraseRecording: async (_s, keep) => (keep ? "Thank you for calling, how can I help you?" : null),
     checkForUpdate: async () => ({ current: "0.1.1", available: null, notes: null }),
     installUpdate: async () => {},
     on: async (event, handler) => {

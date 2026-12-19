@@ -249,6 +249,10 @@ export interface MemoDraft {
   contact_ref: string | null;
   phone: string | null;
   client_name: string | null;
+  /** The client's id in your client list, when the name matched one. */
+  client_ref: string | null;
+  /** The memo names a client with no open ticket who isn't in your client list. */
+  client_is_new: boolean;
   at: string | null;
   follow_up_at: string | null;
   note: string | null;

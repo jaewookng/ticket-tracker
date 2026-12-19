@@ -135,8 +135,18 @@ pub fn merge<Tz: TimeZone>(
         }
     }
     if let Some(client) = clean(fields.client) {
-        draft.client_name =
-            Some(best_person(&client, people).map_or(client, |(p, _)| p.name.clone()));
+        match best_person(&client, people) {
+            Some((p, _)) => {
+                draft.client_name = Some(p.name.clone());
+                draft.client_ref = p.person_ref.clone();
+                draft.client_is_new = false;
+            }
+            None => {
+                draft.client_name = Some(client);
+                draft.client_ref = None;
+                draft.client_is_new = true;
+            }
+        }
     }
     if let Some(at) = clean(fields.time).and_then(|t| hhmm_today(&t, now)) {
         draft.at = Some(at);
@@ -258,6 +268,18 @@ mod tests {
         assert_eq!(d.kind, Some(EventKind::Note));
         assert!(d.at.is_none());
         assert!(d.contact_name.is_none());
+    }
+
+    #[test]
+    fn a_client_the_model_names_but_nobody_knows_is_new() {
+        let fields = ModelFields {
+            client: Some("Henry Vasquez".into()),
+            ..ModelFields::default()
+        };
+        let d = merge(MemoDraft::default(), fields, &now(), &people());
+        assert_eq!(d.client_name.as_deref(), Some("Henry Vasquez"));
+        assert!(d.client_is_new);
+        assert_eq!(d.client_ref, None);
     }
 
     #[test]

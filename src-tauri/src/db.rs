@@ -490,15 +490,21 @@ impl Store {
             })
             .optional()?;
         Ok(match raw {
-            Some(json) => serde_json::from_str(&json).unwrap_or_default(),
+            Some(json) => Settings::from_saved(&json),
             None => Settings::default(),
         })
     }
 
     pub fn save_settings(&self, settings: &Settings) -> AppResult<()> {
         settings.validate().map_err(AppError::Invalid)?;
-        let json = serde_json::to_string(settings)?;
-        self.conn().execute(
+        let conn = self.conn();
+        let previous: Option<String> = conn
+            .query_row("SELECT value FROM setting WHERE key = 'app'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let json = settings.to_saved(previous.as_deref())?;
+        conn.execute(
             "INSERT INTO setting(key, value) VALUES('app', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
@@ -1616,6 +1622,49 @@ mod tests {
         assert_eq!(store.settings().unwrap().followup_min, 20);
         s.ollama_url = "http://10.0.0.5:11434".into();
         assert!(store.save_settings(&s).is_err());
+    }
+
+    #[test]
+    fn saved_settings_survive_an_update() {
+        // A tickets.db from the first version, with settings saved before the
+        // default model changed and a key this version doesn't know.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tickets.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO setting(key, value) VALUES('app', ?1)",
+                params![
+                    r#"{"ollama_enabled": true, "ollama_model": "llama3.2:3b",
+                    "whisper_cli_path": "C:/whisper/whisper-cli.exe", "from_later": 1}"#
+                ],
+            )
+            .unwrap();
+        }
+        // Opening it runs every newer migration, as the updated app does.
+        let store = Store::open(&path, None).unwrap();
+        let mut s = store.settings().unwrap();
+        assert!(s.ollama_enabled);
+        assert_eq!(s.ollama_model, "llama3.2:3b");
+        assert_eq!(s.whisper_cli_path, "C:/whisper/whisper-cli.exe");
+
+        // Saving one change keeps the rest, including the unknown key.
+        s.followup_min = 25;
+        store.save_settings(&s).unwrap();
+        drop(store);
+        let store = Store::open(&path, None).unwrap();
+        let again = store.settings().unwrap();
+        assert_eq!(again.followup_min, 25);
+        assert_eq!(again.ollama_model, "llama3.2:3b");
+        let raw: String = store
+            .conn()
+            .query_row("SELECT value FROM setting WHERE key = 'app'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(raw.contains("from_later"));
     }
 
     #[test]
